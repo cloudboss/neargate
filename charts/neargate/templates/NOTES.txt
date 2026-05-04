@@ -1,0 +1,15 @@
+{{- if .Values.scheduler.enabled }}
+Scheduler:  {{ include "neargate.scheduler.fullname" . }} ({{ .Values.scheduler.schedulerName }})
+{{- end }}
+{{- if .Values.controller.enabled }}
+Controller: {{ include "neargate.controller.fullname" . }}
+Webhook:    {{ include "neargate.controller.webhookServiceName" . }}
+{{- end }}
+
+To use neargate, annotate a pod with:
+
+    annotations:
+      neargate.cloudboss.co/enabled: "true"
+
+The mutating webhook will rewrite the pod to use the neargate scheduler,
+which will launch a fresh EC2 instance for it.

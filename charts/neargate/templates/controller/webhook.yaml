@@ -1,0 +1,84 @@
+{{- if .Values.controller.enabled }}
+{{- $svcName := include "neargate.controller.webhookServiceName" . }}
+{{- $secretName := include "neargate.controller.tlsSecretName" . }}
+{{- $tls := .Values.controller.webhook.tls }}
+
+{{- $caBundleB64 := "" }}
+{{- $tlsCrtB64 := "" }}
+{{- $tlsKeyB64 := "" }}
+
+{{- if $tls.autoGenerate }}
+  {{/*
+    On upgrade, reuse the existing secret so the cert isn't rotated
+    every time. Only generate on first install or if the secret was
+    deleted.
+  */}}
+  {{- $existing := lookup "v1" "Secret" .Release.Namespace $secretName }}
+  {{- if and $existing $existing.data }}
+    {{- $caBundleB64 = index $existing.data "ca.crt" }}
+    {{- $tlsCrtB64 = index $existing.data "tls.crt" }}
+    {{- $tlsKeyB64 = index $existing.data "tls.key" }}
+  {{- else }}
+    {{- $altNames := list
+        $svcName
+        (printf "%s.%s" $svcName .Release.Namespace)
+        (printf "%s.%s.svc" $svcName .Release.Namespace)
+        (printf "%s.%s.svc.cluster.local" $svcName .Release.Namespace) }}
+    {{- $ca := genCA (printf "%s-ca" $svcName) 3650 }}
+    {{- $cert := genSignedCert $svcName nil $altNames 3650 $ca }}
+    {{- $caBundleB64 = b64enc $ca.Cert }}
+    {{- $tlsCrtB64 = b64enc $cert.Cert }}
+    {{- $tlsKeyB64 = b64enc $cert.Key }}
+  {{- end }}
+{{- else }}
+  {{- if not (and $tls.caBundle $tls.crt $tls.key) }}
+    {{- fail "controller.webhook.tls.autoGenerate is false; controller.webhook.tls.caBundle, .crt, and .key must all be set" }}
+  {{- end }}
+  {{- $caBundleB64 = $tls.caBundle }}
+  {{- $tlsCrtB64 = $tls.crt }}
+  {{- $tlsKeyB64 = $tls.key }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/tls
+metadata:
+  name: {{ $secretName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "neargate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+data:
+  ca.crt: {{ $caBundleB64 }}
+  tls.crt: {{ $tlsCrtB64 }}
+  tls.key: {{ $tlsKeyB64 }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ include "neargate.controller.fullname" . }}
+  labels:
+    {{- include "neargate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+webhooks:
+  - name: neargate.cloudboss.co
+    clientConfig:
+      service:
+        name: {{ $svcName }}
+        namespace: {{ .Release.Namespace }}
+        path: /mutate-pods
+      caBundle: {{ $caBundleB64 }}
+    rules:
+      - operations:
+          - CREATE
+        apiGroups:
+          - ""
+        apiVersions:
+          - v1
+        resources:
+          - pods
+    failurePolicy: {{ .Values.controller.webhook.failurePolicy }}
+    sideEffects: None
+    admissionReviewVersions:
+      - v1
+{{- end }}

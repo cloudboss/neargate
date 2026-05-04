@@ -1,0 +1,82 @@
+# neargate-scheduler: a kube-scheduler with a plugin that launches a
+# fresh EC2 instance for each opted-in pod.
+scheduler:
+  enabled: true
+  image:
+    repository: ghcr.io/cloudboss/neargate/scheduler
+    # Defaults to the chart's appVersion if empty.
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  nodeSelector: {}
+    # node-role.kubernetes.io/control-plane: ""
+  tolerations: []
+    # - key: node-role.kubernetes.io/control-plane
+    #   effect: NoSchedule
+  schedulerName: neargate-scheduler
+  # JSON config consumed by the scheduler.
+  config:
+    amiID: ""
+    clusterName: ""
+    region: ""
+    iamInstanceProfileARN: ""
+    instanceType: t3.medium
+    securityGroupIDs: []
+    subnetsByZone: {}
+    # containerdVolumeDevice: /dev/sdf
+    # containerdVolumeType: gp3
+    # containerdVolumeSizeGB: 10
+    # containerdVolumeIops: 3000
+    # containerdVolumeThroughput: 125
+    # containerdVolumeSnapshotID: snap-xxx
+    # sshKeyName: my-key
+    userDataConfig:
+      artifactBucketName: ""
+      # debugLogging: false
+      # initScript: ""
+      # kernelModules: []
+      # s3PathKubeletBootstrapKubeconfig: ""
+      # s3PathKubeletConfig: ""
+      # ssmPathCACert: ""
+      # sysctls: []
+
+# neargate-controller: a mutating admission webhook for opted-in pods,
+# plus a cleanup loop that terminates the EC2 instance and node when
+# the pod goes away.
+controller:
+  enabled: true
+  image:
+    repository: ghcr.io/cloudboss/neargate/controller
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      effect: NoSchedule
+  webhook:
+    port: 8443
+    failurePolicy: Ignore
+    tls:
+      # autoGenerate uses Helm's sprig functions to create a self-signed CA
+      # and serving cert at install time, then injects the CA bundle into
+      # the MutatingWebhookConfiguration. The cert is reused on upgrade via
+      # `lookup`, so it is not rotated unless the secret is deleted.
+      #
+      # Set to false to bring your own -- fill caBundle, crt, and key (PEM,
+      # base64-encoded for crt/key as they go straight into Secret.data).
+      autoGenerate: true
+      caBundle: ""
+      crt: ""
+      key: ""
+
+region: ""

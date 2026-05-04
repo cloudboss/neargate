@@ -1,0 +1,59 @@
+{{- if .Values.scheduler.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "neargate.scheduler.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "neargate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scheduler
+spec:
+  replicas: {{ .Values.scheduler.replicas }}
+  selector:
+    matchLabels:
+      {{- include "neargate.scheduler.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "neargate.scheduler.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "neargate.scheduler.fullname" . }}
+      {{- with .Values.scheduler.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.scheduler.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: scheduler
+          image: "{{ .Values.scheduler.image.repository }}:{{ include "neargate.scheduler.imageTag" . }}"
+          imagePullPolicy: {{ .Values.scheduler.image.pullPolicy }}
+          args:
+            - --config=/etc/neargate-scheduler/scheduler-config.yaml
+            - --v=2
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            {{- toYaml .Values.scheduler.resources | nindent 12 }}
+          volumeMounts:
+            - name: neargate-config
+              mountPath: /etc/neargate
+              readOnly: true
+            - name: scheduler-config
+              mountPath: /etc/neargate-scheduler
+              readOnly: true
+      volumes:
+        - name: neargate-config
+          configMap:
+            name: {{ include "neargate.scheduler.fullname" . }}-config
+        - name: scheduler-config
+          configMap:
+            name: {{ include "neargate.scheduler.fullname" . }}-schedconfig
+{{- end }}
