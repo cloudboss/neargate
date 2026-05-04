@@ -1,0 +1,55 @@
+{{- if and .Values.controller.enabled .Values.controller.webhook.tls.certManager.enabled }}
+{{- $cm := .Values.controller.webhook.tls.certManager }}
+{{- $svcName := include "neargate.controller.webhookServiceName" . }}
+{{- $secretName := include "neargate.controller.tlsSecretName" . }}
+{{- $certName := include "neargate.controller.fullname" . }}
+
+{{- $issuerKind := "Issuer" }}
+{{- $issuerName := printf "%s-selfsigned" $certName }}
+{{- $renderIssuer := true }}
+{{- if and $cm.issuerRef.kind $cm.issuerRef.name }}
+  {{- $issuerKind = $cm.issuerRef.kind }}
+  {{- $issuerName = $cm.issuerRef.name }}
+  {{- $renderIssuer = false }}
+{{- else if or $cm.issuerRef.kind $cm.issuerRef.name }}
+  {{- fail "controller.webhook.tls.certManager.issuerRef requires both kind and name (or leave both empty to auto-create a self-signed Issuer)" }}
+{{- end }}
+
+{{- if $renderIssuer }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $issuerName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "neargate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  selfSigned: {}
+{{- end }}
+{{- if $cm.createCertificate }}
+{{- if $renderIssuer }}
+---
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $certName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "neargate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  secretName: {{ $secretName }}
+  duration: {{ $cm.duration }}
+  renewBefore: {{ $cm.renewBefore }}
+  issuerRef:
+    kind: {{ $issuerKind }}
+    name: {{ $issuerName }}
+  dnsNames:
+    - {{ $svcName }}
+    - {{ printf "%s.%s" $svcName .Release.Namespace }}
+    - {{ printf "%s.%s.svc" $svcName .Release.Namespace }}
+    - {{ printf "%s.%s.svc.cluster.local" $svcName .Release.Namespace }}
+{{- end }}
+{{- end }}

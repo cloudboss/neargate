@@ -1,13 +1,21 @@
 {{- if .Values.controller.enabled }}
 {{- $svcName := include "neargate.controller.webhookServiceName" . }}
 {{- $secretName := include "neargate.controller.tlsSecretName" . }}
+{{- $certName := include "neargate.controller.fullname" . }}
 {{- $tls := .Values.controller.webhook.tls }}
+
+{{- $modeAuto := $tls.autoGenerate }}
+{{- $modeCM := $tls.certManager.enabled }}
+{{- if and $modeAuto $modeCM }}
+{{- fail "controller.webhook.tls.autoGenerate and controller.webhook.tls.certManager.enabled cannot both be true" }}
+{{- end }}
+{{- $modeBYO := and (not $modeAuto) (not $modeCM) }}
 
 {{- $caBundleB64 := "" }}
 {{- $tlsCrtB64 := "" }}
 {{- $tlsKeyB64 := "" }}
 
-{{- if $tls.autoGenerate }}
+{{- if $modeAuto }}
   {{/*
     On upgrade, reuse the existing secret so the cert isn't rotated
     every time. Only generate on first install or if the secret was
@@ -30,14 +38,18 @@
     {{- $tlsCrtB64 = b64enc $cert.Cert }}
     {{- $tlsKeyB64 = b64enc $cert.Key }}
   {{- end }}
-{{- else }}
+{{- else if $modeBYO }}
   {{- if not (and $tls.caBundle $tls.crt $tls.key) }}
-    {{- fail "controller.webhook.tls.autoGenerate is false; controller.webhook.tls.caBundle, .crt, and .key must all be set" }}
+    {{- fail "controller.webhook.tls.autoGenerate is false; controller.webhook.tls.caBundle, .crt, and .key must all be set (or enable certManager)" }}
   {{- end }}
   {{- $caBundleB64 = $tls.caBundle }}
   {{- $tlsCrtB64 = $tls.crt }}
   {{- $tlsKeyB64 = $tls.key }}
 {{- end }}
+{{- /* For cert-manager mode, the Secret and caBundle are populated by
+       cert-manager -- leave them empty here. */ -}}
+
+{{- if not $modeCM }}
 ---
 apiVersion: v1
 kind: Secret
@@ -52,14 +64,19 @@ data:
   ca.crt: {{ $caBundleB64 }}
   tls.crt: {{ $tlsCrtB64 }}
   tls.key: {{ $tlsKeyB64 }}
+{{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata:
-  name: {{ include "neargate.controller.fullname" . }}
+  name: {{ $certName }}
   labels:
     {{- include "neargate.labels" . | nindent 4 }}
     app.kubernetes.io/component: controller
+  {{- if $modeCM }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ printf "%s/%s" .Release.Namespace $certName }}
+  {{- end }}
 webhooks:
   - name: neargate.cloudboss.co
     clientConfig:
@@ -67,7 +84,9 @@ webhooks:
         name: {{ $svcName }}
         namespace: {{ .Release.Namespace }}
         path: /mutate-pods
+      {{- if not $modeCM }}
       caBundle: {{ $caBundleB64 }}
+      {{- end }}
     rules:
       - operations:
           - CREATE

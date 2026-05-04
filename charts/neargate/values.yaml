@@ -67,16 +67,38 @@ controller:
     port: 8443
     failurePolicy: Ignore
     tls:
-      # autoGenerate uses Helm's sprig functions to create a self-signed CA
-      # and serving cert at install time, then injects the CA bundle into
-      # the MutatingWebhookConfiguration. The cert is reused on upgrade via
-      # `lookup`, so it is not rotated unless the secret is deleted.
+      # Three modes are supported. Pick exactly one.
       #
-      # Set to false to bring your own -- fill caBundle, crt, and key (PEM,
-      # base64-encoded for crt/key as they go straight into Secret.data).
-      autoGenerate: true
+      # 1. autoGenerate (default): Helm's sprig functions create a self-signed
+      #    CA and serving cert at install time, then inject the CA bundle into
+      #    the MutatingWebhookConfiguration. The cert is reused on upgrade via
+      #    `lookup`, so it is not rotated unless the secret is deleted.
+      #
+      # 2. Bring your own: set autoGenerate to false and fill caBundle, crt,
+      #    and key (PEM, base64-encoded -- they go straight into Secret.data).
+      #
+      # 3. cert-manager: set autoGenerate to false and certManager.enabled to
+      #    true. The chart creates a Certificate (and a self-signed Issuer
+      #    if no issuerRef is given), and uses cert-manager's inject-ca-from
+      #    annotation to fill caBundle on the webhook. Requires cert-manager
+      #    installed in the cluster.
+      autoGenerate: false
       caBundle: ""
       crt: ""
       key: ""
+      certManager:
+        enabled: true
+        # If true, the chart renders a cert-manager Certificate. If false,
+        # supply your own Certificate whose secretName matches the chart's
+        # tlsSecretName, and whose name matches the controller fullname so
+        # inject-ca-from resolves.
+        createCertificate: true
+        # Reference an existing Issuer or ClusterIssuer. Leave kind and name
+        # empty to auto-create a self-signed Issuer alongside the chart.
+        issuerRef:
+          kind: ""
+          name: ""
+        duration: 8760h
+        renewBefore: 720h
 
 region: ""
