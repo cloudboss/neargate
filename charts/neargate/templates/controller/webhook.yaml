@@ -1,0 +1,103 @@
+{{- if .Values.controller.enabled }}
+{{- $svcName := include "neargate.controller.webhookServiceName" . }}
+{{- $secretName := include "neargate.controller.tlsSecretName" . }}
+{{- $certName := include "neargate.controller.fullname" . }}
+{{- $tls := .Values.controller.webhook.tls }}
+
+{{- $modeAuto := $tls.autoGenerate }}
+{{- $modeCM := $tls.certManager.enabled }}
+{{- if and $modeAuto $modeCM }}
+{{- fail "controller.webhook.tls.autoGenerate and controller.webhook.tls.certManager.enabled cannot both be true" }}
+{{- end }}
+{{- $modeBYO := and (not $modeAuto) (not $modeCM) }}
+
+{{- $caBundleB64 := "" }}
+{{- $tlsCrtB64 := "" }}
+{{- $tlsKeyB64 := "" }}
+
+{{- if $modeAuto }}
+  {{/*
+    On upgrade, reuse the existing secret so the cert isn't rotated
+    every time. Only generate on first install or if the secret was
+    deleted.
+  */}}
+  {{- $existing := lookup "v1" "Secret" .Release.Namespace $secretName }}
+  {{- if and $existing $existing.data }}
+    {{- $caBundleB64 = index $existing.data "ca.crt" }}
+    {{- $tlsCrtB64 = index $existing.data "tls.crt" }}
+    {{- $tlsKeyB64 = index $existing.data "tls.key" }}
+  {{- else }}
+    {{- $altNames := list
+        $svcName
+        (printf "%s.%s" $svcName .Release.Namespace)
+        (printf "%s.%s.svc" $svcName .Release.Namespace)
+        (printf "%s.%s.svc.cluster.local" $svcName .Release.Namespace) }}
+    {{- $ca := genCA (printf "%s-ca" $svcName) 3650 }}
+    {{- $cert := genSignedCert $svcName nil $altNames 3650 $ca }}
+    {{- $caBundleB64 = b64enc $ca.Cert }}
+    {{- $tlsCrtB64 = b64enc $cert.Cert }}
+    {{- $tlsKeyB64 = b64enc $cert.Key }}
+  {{- end }}
+{{- else if $modeBYO }}
+  {{- if not (and $tls.caBundle $tls.crt $tls.key) }}
+    {{- fail "controller.webhook.tls.autoGenerate is false; controller.webhook.tls.caBundle, .crt, and .key must all be set (or enable certManager)" }}
+  {{- end }}
+  {{- $caBundleB64 = $tls.caBundle }}
+  {{- $tlsCrtB64 = $tls.crt }}
+  {{- $tlsKeyB64 = $tls.key }}
+{{- end }}
+{{- /* For cert-manager mode, the Secret and caBundle are populated by
+       cert-manager -- leave them empty here. */ -}}
+
+{{- if not $modeCM }}
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/tls
+metadata:
+  name: {{ $secretName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "neargate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+data:
+  ca.crt: {{ $caBundleB64 }}
+  tls.crt: {{ $tlsCrtB64 }}
+  tls.key: {{ $tlsKeyB64 }}
+{{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ $certName }}
+  labels:
+    {{- include "neargate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+  {{- if $modeCM }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ printf "%s/%s" .Release.Namespace $certName }}
+  {{- end }}
+webhooks:
+  - name: neargate.cloudboss.co
+    clientConfig:
+      service:
+        name: {{ $svcName }}
+        namespace: {{ .Release.Namespace }}
+        path: /mutate-pods
+      {{- if not $modeCM }}
+      caBundle: {{ $caBundleB64 }}
+      {{- end }}
+    rules:
+      - operations:
+          - CREATE
+        apiGroups:
+          - ""
+        apiVersions:
+          - v1
+        resources:
+          - pods
+    failurePolicy: {{ .Values.controller.webhook.failurePolicy }}
+    sideEffects: None
+    admissionReviewVersions:
+      - v1
+{{- end }}

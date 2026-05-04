@@ -1,0 +1,20 @@
+{{- if .Values.controller.enabled }}
+{{- $cfg := dict
+  "region" .Values.region
+  "tlsCertFile" "/etc/webhook/certs/tls.crt"
+  "tlsKeyFile" "/etc/webhook/certs/tls.key"
+  "webhookPort" (int .Values.controller.webhook.port)
+  "schedulerName" .Values.scheduler.schedulerName
+}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "neargate.controller.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "neargate.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+data:
+  controller-config.json: |
+    {{- toJson $cfg | nindent 4 }}
+{{- end }}

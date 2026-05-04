@@ -1,0 +1,119 @@
+# neargate-scheduler: a kube-scheduler with a plugin that launches a
+# fresh EC2 instance for each opted-in pod.
+scheduler:
+  enabled: true
+  image:
+    repository: ghcr.io/cloudboss/neargate/scheduler
+    # Defaults to the chart's appVersion if empty.
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  nodeSelector: {}
+    # node-role.kubernetes.io/control-plane: ""
+  tolerations: []
+    # - key: node-role.kubernetes.io/control-plane
+    #   effect: NoSchedule
+  schedulerName: neargate-scheduler
+  serviceAccount:
+    # Annotations on the scheduler ServiceAccount. Set this to use IRSA on EKS:
+    #   eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/<role>
+    annotations: {}
+  # If IRSA is not used, hostNetwork lets the pod pick up credentials from the
+  # node's IMDS via the instance role. When true, set securePort to a value
+  # other than 10259 to avoid colliding with the in-cluster kube-scheduler on
+  # the same node.
+  hostNetwork: false
+  # Port kube-scheduler binds for secure serving. Upstream default is 10259.
+  securePort: 10259
+  # JSON config consumed by the scheduler.
+  config:
+    amiID: ""
+    clusterName: ""
+    region: ""
+    iamInstanceProfileARN: ""
+    instanceType: t3.medium
+    securityGroupIDs: []
+    subnetsByZone: {}
+    # containerdVolumeDevice: /dev/sdf
+    # containerdVolumeType: gp3
+    # containerdVolumeSizeGB: 10
+    # containerdVolumeIops: 3000
+    # containerdVolumeThroughput: 125
+    # containerdVolumeSnapshotID: snap-xxx
+    # sshKeyName: my-key
+    userDataConfig:
+      artifactBucketName: ""
+      # debugLogging: false
+      # initScript: ""
+      # kernelModules: []
+      # s3PathKubeletBootstrapKubeconfig: ""
+      # s3PathKubeletConfig: ""
+      # ssmPathCACert: ""
+      # sysctls: []
+
+# neargate-controller: a mutating admission webhook for opted-in pods,
+# plus a cleanup loop that terminates the EC2 instance and node when
+# the pod goes away.
+controller:
+  enabled: true
+  image:
+    repository: ghcr.io/cloudboss/neargate/controller
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      effect: NoSchedule
+  serviceAccount:
+    # Annotations on the controller ServiceAccount. Set this to use IRSA on EKS:
+    #   eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/<role>
+    annotations: {}
+  webhook:
+    port: 8443
+    failurePolicy: Ignore
+    tls:
+      # Three modes are supported. Pick exactly one.
+      #
+      # 1. autoGenerate (default): Helm's sprig functions create a self-signed
+      #    CA and serving cert at install time, then inject the CA bundle into
+      #    the MutatingWebhookConfiguration. The cert is reused on upgrade via
+      #    `lookup`, so it is not rotated unless the secret is deleted.
+      #
+      # 2. Bring your own: set autoGenerate to false and fill caBundle, crt,
+      #    and key (PEM, base64-encoded -- they go straight into Secret.data).
+      #
+      # 3. cert-manager: set autoGenerate to false and certManager.enabled to
+      #    true. The chart creates a Certificate (and a self-signed Issuer
+      #    if no issuerRef is given), and uses cert-manager's inject-ca-from
+      #    annotation to fill caBundle on the webhook. Requires cert-manager
+      #    installed in the cluster.
+      autoGenerate: false
+      caBundle: ""
+      crt: ""
+      key: ""
+      certManager:
+        enabled: true
+        # If true, the chart renders a cert-manager Certificate. If false,
+        # supply your own Certificate whose secretName matches the chart's
+        # tlsSecretName, and whose name matches the controller fullname so
+        # inject-ca-from resolves.
+        createCertificate: true
+        # Reference an existing Issuer or ClusterIssuer. Leave kind and name
+        # empty to auto-create a self-signed Issuer alongside the chart.
+        issuerRef:
+          kind: ""
+          name: ""
+        duration: 8760h
+        renewBefore: 720h
+
+region: ""
