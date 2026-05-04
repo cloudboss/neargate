@@ -22,6 +22,9 @@ PROJECT = $(shell basename ${PWD})
 DIR_OUT = _output
 DIR_ROOT = $(realpath $(CURDIR))
 
+IMAGE_REPOSITORY = ghcr.io/cloudboss/neargate
+VERSION =
+
 CTR_IMAGE_GO = golang:1.26.2-alpine3.23
 UID = $(shell id -u)
 GID = $(shell id -g)
@@ -60,6 +63,10 @@ $(HAS_IMAGE_LOCAL): $(HAS_COMMAND_DOCKER)
 		-t $(CTR_IMAGE_LOCAL) \
 		.
 	@touch $(HAS_IMAGE_LOCAL)
+
+check-version:
+	@[ -n "$(VERSION)" ] || (echo "VERSION is required"; exit 1)
+	@[ $$(echo $(VERSION) | cut -c 1) = v ] || (echo "VERSION must begin with a 'v'"; exit 1)
 
 $(DIR_OUT)/neargate-scheduler/neargate-scheduler: \
 		go.mod \
@@ -101,6 +108,20 @@ neargate-controller: $(DIR_OUT)/neargate-controller/neargate-controller
 
 neargate: neargate-scheduler neargate-controller
 
+image-scheduler: check-version $(DIR_OUT)/neargate-scheduler/neargate-scheduler | $(HAS_COMMAND_DOCKER)
+	@docker build \
+		-t $(IMAGE_REPOSITORY)/scheduler:$(VERSION) \
+		-f Containerfile.scheduler \
+		.
+
+image-controller: check-version $(DIR_OUT)/neargate-controller/neargate-controller | $(HAS_COMMAND_DOCKER)
+	@docker build \
+		-t $(IMAGE_REPOSITORY)/controller:$(VERSION) \
+		-f Containerfile.controller \
+		.
+
+images: image-scheduler image-controller
+
 test: | $(HAS_IMAGE_LOCAL)
 	@docker run --rm -t \
 		-v $(DIR_ROOT):/code:z \
@@ -115,4 +136,4 @@ clean:
 	@chmod -R +w $(DIR_OUT)/go 2>/dev/null || true
 	@rm -rf $(DIR_OUT)
 
-.PHONY: neargate neargate-scheduler neargate-controller test clean
+.PHONY: neargate neargate-scheduler neargate-controller images image-scheduler image-controller test clean

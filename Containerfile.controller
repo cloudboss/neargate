@@ -1,0 +1,3 @@
+FROM gcr.io/distroless/static:nonroot
+COPY _output/neargate-controller/neargate-controller /usr/local/bin/neargate-controller
+ENTRYPOINT ["neargate-controller"]

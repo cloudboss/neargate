@@ -1,0 +1,3 @@
+FROM gcr.io/distroless/static:nonroot
+COPY _output/neargate-scheduler/neargate-scheduler /usr/local/bin/neargate-scheduler
+ENTRYPOINT ["neargate-scheduler"]
