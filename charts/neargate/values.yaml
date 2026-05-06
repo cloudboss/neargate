@@ -33,6 +33,7 @@ scheduler:
   config:
     amiID: ""
     clusterName: ""
+    clusterURL: ""
     region: ""
     iamInstanceProfileARN: ""
     instanceType: t3.medium
@@ -45,14 +46,10 @@ scheduler:
     # containerdVolumeThroughput: 125
     # containerdVolumeSnapshotID: snap-xxx
     # sshKeyName: my-key
-    userDataConfig:
-      artifactBucketName: ""
+    userDataConfig: {}
       # debugLogging: false
       # initScript: ""
       # kernelModules: []
-      # s3PathKubeletBootstrapKubeconfig: ""
-      # s3PathKubeletConfig: ""
-      # ssmPathCACert: ""
       # sysctls: []
 
 # neargate-controller: a mutating admission webhook for opted-in pods,

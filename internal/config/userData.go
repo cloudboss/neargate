@@ -23,18 +23,13 @@ package config
 import (
 	"encoding/base64"
 	"fmt"
+	"strings"
 
 	"sigs.k8s.io/yaml"
 )
 
 const (
 	initScriptDefault = `#!/bin/sh -e
-echo ${HOSTNAME} > /etc/hostname
-
-NODE_LABELS=--node-labels=neargate.cloudboss.co/instance-id=${INSTANCE_ID}
-NODE_TAINTS=--register-with-taints=neargate.cloudboss.co/managed=true:NoSchedule
-echo KUBELET_KEIGHTS_ARGS=\"${NODE_LABELS} ${NODE_TAINTS}\" > /var/lib/kubelet/keights-flags.env
-
 kernel_version=$(uname -r)
 mkdir -p /lib/modules/${kernel_version}
 mount --bind /.easyto/lib/modules/${kernel_version} /lib/modules/${kernel_version}
@@ -43,6 +38,7 @@ mount --bind /.easyto/run /run
 mkdir -p /run/runit/supervise
 update-service --add /etc/sv/containerd
 update-service --add /etc/sv/kubelet-node
+update-service --add /etc/sv/neargate-lifecycle-manager
 `
 )
 
@@ -77,14 +73,12 @@ var (
 )
 
 type UserDataConfig struct {
-	DebugLogging                     bool        `json:"debugLogging"`
-	ArtifactBucketName               string      `json:"artifactBucketName"`
-	InitScript                       string      `json:"initScript"`
-	KernelModules                    []string    `json:"kernelModules"`
-	S3PathKubeletBootstrapKubeconfig string      `json:"s3PathKubeletBootstrapKubeconfig"`
-	S3PathKubeletConfig              string      `json:"s3PathKubeletConfig"`
-	SSMPathCACert                    string      `json:"ssmPathCACert"`
-	Sysctls                          []NameValue `json:"sysctls"`
+	DebugLogging  bool        `json:"debugLogging"`
+	InitScript    string      `json:"initScript"`
+	KernelModules []string    `json:"kernelModules"`
+	Sysctls       []NameValue `json:"sysctls"`
+
+	caCert []byte
 }
 
 type UserData struct {
@@ -97,21 +91,15 @@ type UserData struct {
 	Volumes     []Volume        `json:"volumes"`
 }
 
-func NewUserData(config UserDataConfig, podName, podNamespace string) UserData {
+func NewUserData(
+	config UserDataConfig,
+	clusterName, clusterURL, podName, podNamespace string,
+) UserData {
 	if len(config.InitScript) == 0 {
 		config.InitScript = initScriptDefault
 	}
 	kernelModules := append(kernelModulesDefault, config.KernelModules...)
 	sysctls := append(sysctlsDefault, config.Sysctls...)
-
-	lifecycleScript := fmt.Sprintf(`#!/bin/sh -e
-SVDIR=/etc/sv/neargate-lifecycle-manager
-if [ -x ${SVDIR}/run ]; then
-    echo POD_NAME=%s > ${SVDIR}/environment
-    echo POD_NAMESPACE=%s >> ${SVDIR}/environment
-    update-service --add ${SVDIR}
-fi
-`, podName, podNamespace)
 
 	return UserData{
 		Command: []string{"/usr/bin/runsvdir", "/etc/service"},
@@ -129,8 +117,14 @@ fi
 					Path: "instance-id",
 				},
 			},
+			{
+				IMDS: &IMDSEnvSource{
+					Name: "IPV4_ADDRESS",
+					Path: "local-ipv4",
+				},
+			},
 		},
-		InitScripts: []string{config.InitScript, lifecycleScript},
+		InitScripts: []string{config.InitScript},
 		Modules:     kernelModules,
 		Sysctls:     sysctls,
 		Volumes: []Volume{
@@ -145,33 +139,129 @@ fi
 				},
 			},
 			{
-				S3: &S3Volume{
-					Bucket:    config.ArtifactBucketName,
-					KeyPrefix: config.S3PathKubeletBootstrapKubeconfig,
+				Template: &TemplateVolume{
+					Content: "{{hostname}}",
+					Variables: map[string]any{
+						"hostname": "$(HOSTNAME)",
+					},
+					Mount: MountPoint{
+						Destination: "/etc/hostname",
+					},
+				},
+			},
+			{
+				Template: &TemplateVolume{
+					Content: string(config.caCert),
+					Mount: MountPoint{
+						Destination: "/etc/kubernetes/pki/ca.crt",
+					},
+				},
+			},
+			{
+				Template: &TemplateVolume{
+					Content: "POD_NAME={{.pod_name}}\nPOD_NAMESPACE={{.pod_namespace}}\n",
+					Variables: map[string]any{
+						"pod_name":      podName,
+						"pod_namespace": podNamespace,
+					},
+					Mount: MountPoint{
+						Destination: "/etc/sv/neargate-lifecycle-manager/environment",
+					},
+				},
+			},
+			{
+				Template: &TemplateVolume{
+					Content: bootstrapKubeletConf(clusterName, clusterURL),
 					Mount: MountPoint{
 						Destination: "/etc/kubernetes/bootstrap-kubelet.conf",
 					},
 				},
 			},
 			{
-				S3: &S3Volume{
-					Bucket:    config.ArtifactBucketName,
-					KeyPrefix: config.S3PathKubeletConfig,
+				Template: &TemplateVolume{
+					Content: kubeletConfig(),
 					Mount: MountPoint{
 						Destination: "/var/lib/kubelet/config.yaml",
 					},
 				},
 			},
 			{
-				SSM: &SSMVolume{
-					Path: config.SSMPathCACert,
+				Template: &TemplateVolume{
+					Content: `KUBELET_KEIGHTS_ARGS="` + kubeletKeightsArgs() + `"`,
+					Variables: map[string]any{
+						"instance_id":  "$(INSTANCE_ID)",
+						"ipv4_address": "$(IPV4_ADDRESS)",
+					},
 					Mount: MountPoint{
-						Destination: "/etc/kubernetes/pki/ca.crt",
+						Destination: "/var/lib/kubelet/keights-flags.env",
 					},
 				},
 			},
 		},
 	}
+}
+
+func kubeletKeightsArgs() string {
+	args := []string{
+		"--node-ip={{ipv4_address}}",
+		"--node-labels=neargate.cloudboss.co/managed=true,neargate.cloudboss.co/instance-id={{instance_id}}",
+		"--register-with-taints=neargate.cloudboss.co/managed=true:NoSchedule",
+	}
+	return fmt.Sprintf(strings.Join(args, " "))
+}
+
+func kubeletConfig() string {
+	return `apiVersion: kubelet.config.k8s.io/v1beta1
+authentication:
+  anonymous:
+    enabled: false
+  cacheTTL: 0s
+  webhook:
+    enabled: true
+  x509:
+    clientCAFile: /etc/kubernetes/pki/ca.crt
+authorization:
+  mode: Webhook
+  webhook:
+    cacheAuthorizedTTL: 0s
+    cacheUnauthorizedTTL: 0s
+cgroupDriver: cgroupfs
+clusterDNS:
+  - 10.96.0.10
+clusterDomain: cluster.local
+containerRuntimeEndpoint: unix:///run/containerd/containerd.sock
+healthzBindAddress: 127.0.0.1
+healthzPort: 10248
+kind: KubeletConfiguration
+memorySwap:
+  swapBehavior: NoSwap
+rotateCertificates: true`
+}
+
+func bootstrapKubeletConf(clusterName, clusterURL string) string {
+	return fmt.Sprintf(`apiVersion: v1
+clusters:
+  - cluster:
+      certificate-authority: /etc/kubernetes/pki/ca.crt
+      server: %s
+    name: kubernetes
+contexts:
+  - context:
+      cluster: kubernetes
+      user: aws
+    name: aws
+current-context: aws
+kind: Config
+users:
+  - name: aws
+    user:
+      exec:
+        apiVersion: client.authentication.k8s.io/v1beta1
+        args:
+          - token
+          - -i
+          - %s
+        command: /usr/local/bin/aws-iam-authenticator`, clusterURL, clusterName)
 }
 
 func (u UserData) Render() (string, error) {
@@ -197,9 +287,10 @@ type IMDSEnvSource struct {
 }
 
 type Volume struct {
-	EBS *EBSVolume `json:"ebs,omitempty"`
-	S3  *S3Volume  `json:"s3,omitempty"`
-	SSM *SSMVolume `json:"ssm,omitempty"`
+	EBS      *EBSVolume      `json:"ebs,omitempty"`
+	S3       *S3Volume       `json:"s3,omitempty"`
+	SSM      *SSMVolume      `json:"ssm,omitempty"`
+	Template *TemplateVolume `json:"template,omitempty"`
 }
 
 type EBSVolume struct {
@@ -216,6 +307,12 @@ type S3Volume struct {
 type SSMVolume struct {
 	Path  string     `json:"path"`
 	Mount MountPoint `json:"mount"`
+}
+
+type TemplateVolume struct {
+	Content   string         `json:"content"`
+	Variables map[string]any `json:"variables,omitempty"`
+	Mount     MountPoint     `json:"mount"`
 }
 
 type MountPoint struct {

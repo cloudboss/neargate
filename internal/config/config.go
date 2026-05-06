@@ -52,11 +52,14 @@ const (
 	containerdVolumeDeviceDefault       = "/dev/sdf"
 	containerdVolumeSizeGBDefault int32 = 10
 	containerdVolumeTypeDefault         = ec2types.VolumeType("gp3")
+
+	apiserverCACertPath = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 )
 
 type Config struct {
 	AMIID                      string              `json:"amiID"`
 	ClusterName                string              `json:"clusterName"`
+	ClusterURL                 string              `json:"clusterURL"`
 	ContainerdVolumeDevice     string              `json:"containerdVolumeDevice"`
 	ContainerdVolumeIops       *int32              `json:"containerdVolumeIops"`
 	ContainerdVolumeSizeGB     *int32              `json:"containerdVolumeSizeGB"`
@@ -110,21 +113,15 @@ func ConfigFromFile(path string) (Config, error) {
 	if len(cfg.UserDataConfig.KernelModules) == 0 {
 		cfg.UserDataConfig.KernelModules = kernelModulesDefault
 	}
-	if len(cfg.UserDataConfig.S3PathKubeletBootstrapKubeconfig) == 0 {
-		s3Path := fmt.Sprintf("keights/%s/node/bootstrap-kubelet.conf", cfg.ClusterName)
-		cfg.UserDataConfig.S3PathKubeletBootstrapKubeconfig = s3Path
-	}
-	if len(cfg.UserDataConfig.S3PathKubeletConfig) == 0 {
-		s3Path := fmt.Sprintf("keights/%s/node/kubelet-config.yaml", cfg.ClusterName)
-		cfg.UserDataConfig.S3PathKubeletConfig = s3Path
-	}
-	if len(cfg.UserDataConfig.SSMPathCACert) == 0 {
-		ssmPath := fmt.Sprintf("/keights/%s/cluster/ca.crt", cfg.ClusterName)
-		cfg.UserDataConfig.SSMPathCACert = ssmPath
-	}
 	if len(cfg.UserDataConfig.Sysctls) == 0 {
 		cfg.UserDataConfig.Sysctls = sysctlsDefault
 	}
+
+	caCert, err := os.ReadFile(apiserverCACertPath)
+	if err != nil {
+		return Config{}, fmt.Errorf("reading apiserver CA cert: %w", err)
+	}
+	cfg.UserDataConfig.caCert = caCert
 
 	cfg.subnetIDs = make([]string, 0, len(cfg.SubnetsByZone))
 	for _, subnetID := range cfg.SubnetsByZone {
@@ -136,7 +133,7 @@ func ConfigFromFile(path string) (Config, error) {
 
 // UserData generates user data for a neargate node
 func (c Config) UserData(podName, podNamespace string) (string, error) {
-	userData := NewUserData(c.UserDataConfig, podName, podNamespace)
+	userData := NewUserData(c.UserDataConfig, c.ClusterName, c.ClusterURL, podName, podNamespace)
 	return userData.Render()
 }
 
@@ -147,6 +144,9 @@ func (c Config) validate() error {
 	}
 	if len(c.ClusterName) == 0 {
 		errs = errors.Join(errors.New("clusterName is required"))
+	}
+	if len(c.ClusterURL) == 0 {
+		errs = errors.Join(errors.New("clusterURL is required"))
 	}
 	if len(c.IAMInstanceProfileARN) == 0 {
 		errs = errors.Join(errors.New("iamInstanceProfileARN is required"))
@@ -162,9 +162,6 @@ func (c Config) validate() error {
 	}
 	if len(c.SubnetsByZone) == 0 {
 		errs = errors.Join(errors.New("subnetsByZone is required"))
-	}
-	if len(c.UserDataConfig.ArtifactBucketName) == 0 {
-		errs = errors.Join(errors.New("userDataConfig.artifactBucketName is required"))
 	}
 	return errs
 }

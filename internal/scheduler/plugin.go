@@ -264,6 +264,12 @@ func (p *Plugin) launchInstance(
 	tagNameValue := fmt.Sprintf("neargate-node-%s:%s/%s", p.config.ClusterName,
 		pod.Namespace, pod.Name)
 
+	userData, err := p.config.UserData(pod.Name, pod.Namespace)
+	if err != nil {
+		p.clearInflight(podKey)
+		return nil, ksfw.NewStatus(ksfw.Error, fmt.Sprintf("generating user data: %v", err))
+	}
+
 	input := &ec2.RunInstancesInput{
 		BlockDeviceMappings: []ec2types.BlockDeviceMapping{
 			{
@@ -316,14 +322,7 @@ func (p *Plugin) launchInstance(
 				},
 			},
 		},
-		UserData: func() *string {
-			userData, err := p.userDataForPod(pod)
-			if err != nil {
-				klog.ErrorS(err, "Failed to generate user data", "pod", podKey)
-				return nil
-			}
-			return ptr(userData)
-		}(),
+		UserData: ptr(userData),
 	}
 
 	result, err := p.ec2Client.RunInstances(ctx, input)
@@ -403,10 +402,6 @@ func configPath() string {
 		return path
 	}
 	return configPathDefault
-}
-
-func (p *Plugin) userDataForPod(pod *corev1.Pod) (string, error) {
-	return p.config.UserData(pod.Name, pod.Namespace)
 }
 
 func ptr[T any](in T) *T {

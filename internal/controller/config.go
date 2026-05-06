@@ -24,12 +24,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-
-	ngconfig "github.com/cloudboss/neargate/internal/config"
 )
 
 const (
-	FinalizerName = ngconfig.AnnotationEnabled + "/cleanup"
+	FinalizerName = "neargate.cloudboss.co/cleanup"
 
 	configPathDefault    = "/etc/neargate/controller-config.json"
 	schedulerNameDefault = "neargate-scheduler"
